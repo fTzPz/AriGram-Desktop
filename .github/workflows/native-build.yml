@@ -1,0 +1,160 @@
+name: AriGram Desktop native build
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build and upload a public test candidate with registered Telegram parameters
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'g01638742-hash/AriGram-Desktop' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Qt for the regression suite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl-dev libxkbcommon-dev libegl-dev
+          python3 -m venv "$RUNNER_TEMP/qt-env"
+          "$RUNNER_TEMP/qt-env/bin/pip" install aqtinstall==3.3.0
+          "$RUNNER_TEMP/qt-env/bin/aqt" install-qt linux desktop 6.8.3 linux_gcc_64 -O "$RUNNER_TEMP/qt" --archives qtbase icu
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/qt/6.8.3/gcc_64" >> "$GITHUB_ENV"
+      - run: bash checkout-upstream.sh upstream
+      - run: bash ci/verify.sh upstream
+  verify_windows:
+    if: github.repository == 'g01638742-hash/AriGram-Desktop' && github.event.repository.visibility == 'public'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - shell: bash
+        run: bash checkout-upstream.sh upstream
+      - name: Install Qt for the Windows module tests
+        shell: pwsh
+        run: |
+          python -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE) { throw 'aqtinstall failed' }
+          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O "$env:RUNNER_TEMP/qt" --archives qtbase
+          if ($LASTEXITCODE) { throw 'Qt installation failed' }
+          $qt = Join-Path $env:RUNNER_TEMP 'qt/6.8.3/msvc2022_64'
+          if (!(Test-Path "$qt/bin/Qt6Core.dll")) { throw 'Qt6Core.dll is missing' }
+          "$qt/bin" >> $env:GITHUB_PATH
+          "CMAKE_PREFIX_PATH=$qt" >> $env:GITHUB_ENV
+          "QT_PLUGIN_PATH=$qt/plugins" >> $env:GITHUB_ENV
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install) { throw 'MSVC not found' }
+          "ARIGRAM_VCVARS=$install/VC/Auxiliary/Build/vcvars64.bat" >> $env:GITHUB_ENV
+      - name: Run CTest including the DPAPI round trip
+        shell: cmd
+        run: |
+          call "%ARIGRAM_VCVARS%"
+          if errorlevel 1 exit /b 1
+          cmake -S tests -B test-output -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if errorlevel 1 exit /b 1
+          cmake --build test-output --parallel 2
+          if errorlevel 1 exit /b 1
+          ctest --test-dir test-output --no-tests=error --output-on-failure
+          if errorlevel 1 exit /b 1
+  exe:
+    needs: [verify, verify_windows]
+    if: inputs.build && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check client parameters before provisioning
+        shell: bash
+        env:
+          ARIGRAM_TELEGRAM_API_ID: ${{ secrets.ARIGRAM_TELEGRAM_API_ID }}
+          ARIGRAM_TELEGRAM_API_HASH: ${{ secrets.ARIGRAM_TELEGRAM_API_HASH }}
+        run: |
+          set +x
+          missing=0
+          for name in ARIGRAM_TELEGRAM_API_ID ARIGRAM_TELEGRAM_API_HASH; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing $name in Settings → Secrets and variables → Actions"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check Windows tools
+        shell: pwsh
+        run: |
+          python -m pip install cmake==3.31.10
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install) { throw 'MSVC not found' }
+          $vc = Join-Path $install 'VC/Auxiliary/Build/vcvars64.bat'
+          if (!(Test-Path -LiteralPath $vc)) { throw 'vcvars64.bat not found' }
+          "ARIGRAM_VCVARS=$vc" >> $env:GITHUB_ENV
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 is required' }
+          "ARIGRAM_ISCC=$iscc" >> $env:GITHUB_ENV
+      - shell: bash
+        run: bash checkout-upstream.sh upstream --submodules
+      - name: Prepare dependencies without credentials
+        shell: cmd
+        working-directory: upstream
+        env:
+          CARGO_INCREMENTAL: '0'
+          SKIP_DUMPSYMS: '1'
+        run: |
+          call "%ARIGRAM_VCVARS%" 10.0.26100.0 -vcvars_ver=14.44
+          if errorlevel 1 exit /b 1
+          call Telegram\build\prepare\win.bat silent
+          if errorlevel 1 exit /b 1
+      - name: Compile x64
+        shell: cmd
+        working-directory: upstream
+        env:
+          ARIGRAM_TELEGRAM_API_ID: ${{ secrets.ARIGRAM_TELEGRAM_API_ID }}
+          ARIGRAM_TELEGRAM_API_HASH: ${{ secrets.ARIGRAM_TELEGRAM_API_HASH }}
+          ARIGRAM_SERVICE_ORIGIN: ${{ vars.ARIGRAM_SERVICE_ORIGIN }}
+          SKIP_DUMPSYMS: '1'
+        run: |
+          @echo off
+          call "%ARIGRAM_VCVARS%" 10.0.26100.0 -vcvars_ver=14.44
+          if errorlevel 1 exit /b 1
+          pushd Telegram
+          call configure.bat -G "Ninja Multi-Config" -D CMAKE_CONFIGURATION_TYPES=Release -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          if errorlevel 1 exit /b 1
+          popd
+          set "_CL_=/MP1"
+          cmake --build out --config Release --target Telegram --parallel 2
+          if errorlevel 1 exit /b 1
+      - name: Package and check the test installer
+        shell: pwsh
+        run: ./ci/package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AriGram-Desktop-Test-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            artifacts/*.exe
+            artifacts/*-sources.zip
+            artifacts/manifest.json
+            artifacts/SHA256SUMS

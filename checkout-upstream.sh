@@ -38,6 +38,8 @@ git -C "$destination" apply --check "$root/patches/ari-inspection.patch"
 git -C "$destination" apply "$root/patches/ari-inspection.patch"
 git -C "$destination" apply --check "$root/patches/emergency.patch"
 git -C "$destination" apply "$root/patches/emergency.patch"
+git -C "$destination" apply --check "$root/patches/device-status.patch"
+git -C "$destination" apply "$root/patches/device-status.patch"
 cp "$root/patches/telegram_options.cmake.in" "$destination/Telegram/cmake/telegram_options.cmake"
 git -C "$destination" diff --check
 if [[ "${2:-}" == "--submodules" ]]; then
