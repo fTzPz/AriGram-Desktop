@@ -12,11 +12,13 @@ Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Windows x64 is required.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $iscc = (Resolve-Path -LiteralPath $InnoSetupCompiler).Path
-foreach ($command in @('git.exe','bash.exe','cl.exe','cmake.exe','python.exe','cmd.exe')) {
+foreach ($command in @('git.exe','bash.exe','cl.exe','cmake.exe','ninja.exe','python.exe','cmd.exe')) {
     if (!(Get-Command $command -ErrorAction SilentlyContinue)) { throw "Required tool missing: $command" }
 }
 if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'Open an x64 Visual Studio Native Tools environment.' }
 if ($env:ARIGRAM_TELEGRAM_API_ID -notmatch '^[1-9][0-9]{0,9}$' -or
+    [long]$env:ARIGRAM_TELEGRAM_API_ID -gt 2147483647 -or
+    $env:ARIGRAM_TELEGRAM_API_HASH -match '^0{32}$' -or
     $env:ARIGRAM_TELEGRAM_API_HASH -notmatch '^[0-9a-fA-F]{32}$') {
     throw 'Set registered Telegram API ID and hash privately; never print them.'
 }
@@ -63,6 +65,10 @@ if (!$Build) { return }
 $stage = Join-Path $root ('.candidate-' + [guid]::NewGuid().ToString('N'))
 $previousTrace = $env:GIT_TRACE
 $previousCurlTrace = $env:GIT_CURL_VERBOSE
+$clientId = $env:ARIGRAM_TELEGRAM_API_ID
+$clientHash = $env:ARIGRAM_TELEGRAM_API_HASH
+$env:ARIGRAM_TELEGRAM_API_ID = $null
+$env:ARIGRAM_TELEGRAM_API_HASH = $null
 $env:GIT_TRACE = '0'
 $env:GIT_CURL_VERBOSE = '0'
 try {
@@ -80,13 +86,17 @@ try {
         Assert-Exit 'Prepare dependencies'
         Push-Location (Join-Path $upstream 'Telegram')
         try {
-            & cmd.exe /d /c 'call configure.bat x64'
+            $env:ARIGRAM_TELEGRAM_API_ID = $clientId
+            $env:ARIGRAM_TELEGRAM_API_HASH = $clientHash
+            & cmd.exe /d /c 'call configure.bat -G "Ninja Multi-Config" -D CMAKE_CONFIGURATION_TYPES=Release -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON'
             Assert-Exit 'Configure Windows x64'
         } finally { Pop-Location }
         & cmake.exe --build out --config Release --target Telegram --parallel 2
         Assert-Exit 'Compile Telegram target'
     } finally { Pop-Location }
 
+    $env:ARIGRAM_TELEGRAM_API_ID = $null
+    $env:ARIGRAM_TELEGRAM_API_HASH = $null
     $exe = Join-Path $upstream 'out/Release/AriGram.exe'
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Full native AriGram executable not produced.' }
     if ((Get-PeMachine $exe) -ne 0x8664) { throw 'Expected AMD64 executable.' }
@@ -111,6 +121,9 @@ try {
     })
     $appSignature = Get-AuthenticodeSignature -LiteralPath (Join-Path $stage 'AriGram.exe')
     $setupSignature = Get-AuthenticodeSignature -LiteralPath $installer
+    foreach ($signature in @($appSignature, $setupSignature)) {
+        if ($signature.Status.ToString() -notin 'Valid','NotSigned') { throw 'Unexpected Authenticode status.' }
+    }
     @{
         product='AriGram'; platform='windows-x64'; project_commit=$commit; upstream_commit=$locked;
         source_archive_kind='patches-and-upstream-lock'; pe_x64_verified=$true;
@@ -125,6 +138,8 @@ try {
     Move-Item -LiteralPath $stage -Destination $artifacts
     Write-Host "Candidate staged at $artifacts. Native acceptance and release signing are still required."
 } finally {
+    $env:ARIGRAM_TELEGRAM_API_ID = $clientId
+    $env:ARIGRAM_TELEGRAM_API_HASH = $clientHash
     $env:GIT_TRACE = $previousTrace
     $env:GIT_CURL_VERBOSE = $previousCurlTrace
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }

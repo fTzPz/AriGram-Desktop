@@ -1,0 +1,78 @@
+diff --git a/Telegram/SourceFiles/settings/sections/ari_device.h b/Telegram/SourceFiles/settings/sections/ari_device.h
+--- a/Telegram/SourceFiles/settings/sections/ari_device.h
++++ b/Telegram/SourceFiles/settings/sections/ari_device.h
+@@ -38,10 +38,40 @@
+ 
+ inline bool validAccount(const QJsonObject &o, qint64 id, qint64 now) {
+ 	const auto plan = o.value(QStringLiteral("plan")).toString();
+-	return id > 0 && o.value(QStringLiteral("account_id")).toInteger() == id
+-		&& o.value(QStringLiteral("expires_at")).toInteger() > now
+-		&& (plan == QStringLiteral("FREE") || plan == QStringLiteral("PREMIUM")
+-			|| plan == QStringLiteral("LIFETIME_PREMIUM"));
++	const auto role = o.value(QStringLiteral("role")).toString();
++	const auto premium = o.value(QStringLiteral("premium_until"));
++	const auto expiry = o.value(QStringLiteral("expires_at")).toInteger();
++	if (id <= 0 || o.value(QStringLiteral("account_id")).toInteger() != id
++		|| expiry <= now || expiry > 253402300799LL
++		|| o.value(QStringLiteral("open_tickets")).toInt(-1) < 0) return false;
++	if (role == QStringLiteral("FOUNDER")) {
++		return plan == QStringLiteral("LIFETIME_PREMIUM") && premium.isNull();
++	}
++	if (role != QStringLiteral("USER")) return false;
++	if (plan == QStringLiteral("FREE")) {
++		return premium.isNull() || (premium.toInteger(-1) >= 0 && premium.toInteger() <= now);
++	}
++	return plan == QStringLiteral("PREMIUM") && premium.toInteger() > now
++		&& premium.toInteger() <= 253402300799LL;
++}
++
++inline QString describeAccount(const QJsonObject &o, bool ru) {
++	const auto time = [](qint64 value) {
++		return QDateTime::fromSecsSinceEpoch(value).toString(QStringLiteral("yyyy-MM-dd HH:mm"));
++	};
++	const auto plan = o.value(QStringLiteral("plan")).toString();
++	auto label = ru ? QStringLiteral("Бесплатный тариф") : QStringLiteral("Free");
++	if (plan == QStringLiteral("LIFETIME_PREMIUM")) {
++		label = ru ? QStringLiteral("Основатель · Premium бессрочно") : QStringLiteral("Founder · Lifetime Premium");
++	} else if (plan == QStringLiteral("PREMIUM")) {
++		label = (ru ? QStringLiteral("Premium до ") : QStringLiteral("Premium until "))
++			+ time(o.value(QStringLiteral("premium_until")).toInteger());
++	}
++	return QStringLiteral("AriGram · ") + label
++		+ (ru ? QStringLiteral("\nПривязка действует до ") : QStringLiteral("\nDevice linked until "))
++		+ time(o.value(QStringLiteral("expires_at")).toInteger())
++		+ (ru ? QStringLiteral("\nОткрытые обращения · ") : QStringLiteral("\nOpen tickets · "))
++		+ QString::number(o.value(QStringLiteral("open_tickets")).toInt());
+ }
+ 
+ inline QByteArray protect(QByteArray data, QByteArray binding, bool encrypt) {
+@@ -169,9 +199,7 @@
+ 				}
+ 			} else if (action==1 && http==200 && good && validAccount(obj,id,QDateTime::currentSecsSinceEpoch())) {
+ 				const auto theme = obj.value(QStringLiteral("theme")).toString();
+-				message = QStringLiteral("AriGram · ") + obj.value(QStringLiteral("plan")).toString()
+-					+ (ru ? QStringLiteral("\nОткрытые обращения · ") : QStringLiteral("\nOpen tickets · "))
+-					+ QString::number(obj.value(QStringLiteral("open_tickets")).toInt());
++				message = describeAccount(obj,ru);
+ 				if (QRegularExpression(QStringLiteral("^(light|dark|amoled|system)$")).match(theme).hasMatch()) {
+ 					message += QStringLiteral("\nCloud · ") + theme;
+ 				}
+@@ -179,9 +207,15 @@
+ 				prefs->remove(key);
+ 				prefs->sync();
+ 				message = ru ? QStringLiteral("Доступ завершён") : QStringLiteral("Disconnected");
+-			} else if (http==202) message = ru ? QStringLiteral("Ожидается подтверждение") : QStringLiteral("Awaiting approval");
+-			else if (http==429) message = ru ? QStringLiteral("Повторите позже") : QStringLiteral("Retry later");
+-			else if (http==403) message = ru ? QStringLiteral("Доступ запрещён") : QStringLiteral("Access denied");
++			} else if (http==202 || http==429) {
++				const auto seconds = reply->rawHeader("Retry-After").toInt();
++				message = http==202
++					? (ru ? QStringLiteral("Ожидается подтверждение.") : QStringLiteral("Awaiting approval."))
++					: (ru ? QStringLiteral("Слишком много запросов.") : QStringLiteral("Too many requests."));
++				if (seconds > 0 && seconds <= 86400) {
++					message += (ru ? QStringLiteral(" Повторите через %1 с.") : QStringLiteral(" Retry in %1 s.")).arg(seconds);
++				}
++			} else if (http==403) message = ru ? QStringLiteral("Доступ запрещён") : QStringLiteral("Access denied");
+ 			info->setText(message);
+ 			update(false);
+ 		});

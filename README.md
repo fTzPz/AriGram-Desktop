@@ -22,7 +22,7 @@
 cd upstream
 call Telegram\build\prepare\win.bat silent
 cd Telegram
-call configure.bat x64
+call configure.bat -G "Ninja Multi-Config" -D CMAKE_CONFIGURATION_TYPES=Release -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
 cd ..
 cmake --build out --config Release --target Telegram
 ```
@@ -37,3 +37,13 @@ cmake --build out --config Release --target Telegram
 для текущего пользователя ОС. AriGuard отмечает в том числе возможный
 шантаж и угрозы распространить личные данные. Это эвристическая проверка.
 Тест окна настроек запускается через CTest с Qt Widgets и платформой offscreen.
+
+## Сборка после переноса
+
+Перед сборкой с кабинетом выполните `python -m arigram.check_native` из корня AriGram-Backend с тем же ARIGRAM_SERVICE_ORIGIN. Проверка не требует ключей и выявляет устаревшие маршруты сервера.
+
+После включения `.github/workflows/native-build.yml` в основную ветку публичного g01638742-hash/AriGram-Desktop используйте Actions → AriGram Desktop native build → Run workflow. По умолчанию запускаются тесты Qt в Linux и Windows без ключей Telegram. Windows проверяет в том числе сохранение тестового токена через DPAPI и отказ при несовпадении контекста. Параметр `build` добавляет сборку Windows x64 на стандартном Windows runner после проверки основной ветки и тестов. Автообновление и отчёты о сбоях для тестовой версии выключены. Для локальной сборки используйте Ninja из консоли разработчика x64.
+
+Параметры Telegram из раздела подготовки должны быть в Secrets, а ARIGRAM_SERVICE_ORIGIN в Variables. Сценарий проверяет наличие MSVC, SDK, Inno Setup 6 и использует CMake 3.31.10. Если компиляция завершится, `ci/package.ps1` проверит архитектуру клиента и состояние Authenticode, создаст установщик, манифест и SHA-256. Установка, запуск и удаление требуют отдельного теста на Windows.
+
+Срок хранения публичного тестового артефакта составляет сутки. Встроенные параметры Telegram можно извлечь из программы. Выбирайте `build` только если такое распространение разрешено.
