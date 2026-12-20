@@ -1,0 +1,390 @@
+diff --git a/Telegram/SourceFiles/data/ari_media.h b/Telegram/SourceFiles/data/ari_media.h
+new file mode 100644
+index 0000000..dae182f
+--- /dev/null
++++ b/Telegram/SourceFiles/data/ari_media.h
+@@ -0,0 +1,45 @@
++#pragma once
++
++#include <QtCore/QSettings>
++#include <atomic>
++
++namespace AriMedia {
++
++enum Scope : int { Direct = 1, Group = 2, Channel = 4 };
++constexpr int kDefault = Group | Channel;
++constexpr int kAll = kDefault | Direct;
++
++inline int readMask() {
++	QSettings prefs(QSettings::IniFormat, QSettings::UserScope,
++		QStringLiteral("AriGram"), QStringLiteral("Playback"));
++	prefs.setFallbacksEnabled(false);
++	bool ok = false;
++	const auto mask = prefs.value(QStringLiteral("autoplay"), kDefault).toInt(&ok);
++	return (ok && mask >= 0 && mask <= kAll) ? mask : kDefault;
++}
++
++inline std::atomic<int> &mask() {
++	static std::atomic<int> result{readMask()};
++	return result;
++}
++
++inline bool allowed(Scope scope) {
++	return (mask().load() & scope) != 0;
++}
++
++inline bool save(int value) {
++	if (value < 0 || value > kAll) {
++		return false;
++	}
++	QSettings prefs(QSettings::IniFormat, QSettings::UserScope,
++		QStringLiteral("AriGram"), QStringLiteral("Playback"));
++	prefs.setValue(QStringLiteral("autoplay"), value);
++	prefs.sync();
++	if (prefs.status() != QSettings::NoError) {
++		return false;
++	}
++	mask().store(value);
++	return true;
++}
++
++} // namespace AriMedia
+diff --git a/Telegram/SourceFiles/data/data_auto_download.cpp b/Telegram/SourceFiles/data/data_auto_download.cpp
+index 5a92f9b..cf0149b 100644
+--- a/Telegram/SourceFiles/data/data_auto_download.cpp
++++ b/Telegram/SourceFiles/data/data_auto_download.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "data/data_auto_download.h"
++#include "data/ari_media.h"
+ 
+ #include "data/data_document.h"
+ #include "data/data_peer.h"
+@@ -427,6 +428,14 @@ bool ShouldAutoPlay(
+ 		const Full &data,
+ 		not_null<PeerData*> peer,
+ 		not_null<DocumentData*> document) {
++	if (document->isVideoFile() || document->isVideoMessage()) {
++		const auto source = SourceFromPeer(peer);
++		const auto scope = (source == Source::User) ? AriMedia::Direct
++			: (source == Source::Group) ? AriMedia::Group : AriMedia::Channel;
++		if (!AriMedia::allowed(scope)) {
++			return false;
++		}
++	}
+ 	if (document->sticker()) {
+ 		return true;
+ 	}
+diff --git a/Telegram/SourceFiles/settings/sections/ari_device.h b/Telegram/SourceFiles/settings/sections/ari_device.h
+new file mode 100644
+index 0000000..88a4129
+--- /dev/null
++++ b/Telegram/SourceFiles/settings/sections/ari_device.h
+@@ -0,0 +1,195 @@
++#pragma once
++
++#include <QtCore/QCryptographicHash>
++#include <QtCore/QDateTime>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QRegularExpression>
++#include <QtCore/QSettings>
++#include <QtCore/QTimer>
++#include <QtGui/QDesktopServices>
++#include <QtNetwork/QNetworkAccessManager>
++#include <QtNetwork/QNetworkReply>
++#include <QtNetwork/QNetworkRequest>
++#include <QtWidgets/QDialog>
++#include <QtWidgets/QLabel>
++#include <QtWidgets/QPushButton>
++#include <QtWidgets/QVBoxLayout>
++#ifdef Q_OS_WIN
++#include <QtCore/qt_windows.h>
++#include <dpapi.h>
++#ifdef _MSC_VER
++#pragma comment(lib, "crypt32.lib")
++#endif
++#endif
++
++namespace AriDevice {
++
++inline bool validOrigin(const QString &value) {
++	const auto url = QUrl(value, QUrl::StrictMode);
++	return url.isValid() && !url.host().isEmpty()
++		&& QRegularExpression(QStringLiteral("^https://[a-zA-Z0-9][a-zA-Z0-9.-]*\\z")).match(value).hasMatch();
++}
++
++inline bool validToken(const QByteArray &token) {
++	return token.size() == 47 && QRegularExpression(QStringLiteral("^ag1_[A-Za-z0-9_-]{43}\\z"))
++		.match(QString::fromLatin1(token)).hasMatch();
++}
++
++inline bool validAccount(const QJsonObject &o, qint64 id, qint64 now) {
++	const auto plan = o.value(QStringLiteral("plan")).toString();
++	return id > 0 && o.value(QStringLiteral("account_id")).toInteger() == id
++		&& o.value(QStringLiteral("expires_at")).toInteger() > now
++		&& (plan == QStringLiteral("FREE") || plan == QStringLiteral("PREMIUM")
++			|| plan == QStringLiteral("LIFETIME_PREMIUM"));
++}
++
++inline QByteArray protect(QByteArray data, QByteArray binding, bool encrypt) {
++#ifdef Q_OS_WIN
++	if (data.isEmpty() || data.size() > 8192) return {};
++	DATA_BLOB in{DWORD(data.size()), reinterpret_cast<BYTE*>(data.data())};
++	DATA_BLOB extra{DWORD(binding.size()), reinterpret_cast<BYTE*>(binding.data())};
++	DATA_BLOB out{};
++	const auto ok = encrypt
++		? CryptProtectData(&in, nullptr, &extra, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)
++		: CryptUnprotectData(&in, nullptr, &extra, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out);
++	SecureZeroMemory(in.pbData, in.cbData);
++	if (!ok) return {};
++	const auto result = QByteArray(reinterpret_cast<const char*>(out.pbData), int(out.cbData));
++	SecureZeroMemory(out.pbData, out.cbData);
++	LocalFree(out.pbData);
++	return result;
++#else
++	Q_UNUSED(data)
++	Q_UNUSED(binding)
++	Q_UNUSED(encrypt)
++	return {};
++#endif
++}
++
++inline void show(QWidget *parent, const QString &origin, qint64 id, bool ru) {
++	const auto dialog = new QDialog(parent);
++	dialog->setWindowTitle(QStringLiteral("AriGram"));
++	dialog->setAttribute(Qt::WA_DeleteOnClose);
++	const auto layout = new QVBoxLayout(dialog);
++	const auto info = new QLabel(dialog);
++	info->setTextFormat(Qt::PlainText);
++	info->setMinimumWidth(330);
++	info->setWordWrap(true);
++	layout->addWidget(info);
++	if (!validOrigin(origin) || id <= 0) {
++		info->setText(ru ? QStringLiteral("HTTPS-адрес кабинета не настроен.")
++			: QStringLiteral("Account HTTPS origin is not configured."));
++		dialog->open();
++		return;
++	}
++	info->setText(QUrl(origin).host() + (ru
++		? QStringLiteral("\nДля привязки будет передан только ваш ID Telegram и тип устройства.")
++		: QStringLiteral("\nLinking sends your Telegram ID and device platform.")));
++	const auto binding = QCryptographicHash::hash(origin.toUtf8() + '/' + QByteArray::number(id),
++		QCryptographicHash::Sha256);
++	const auto key = QString::fromLatin1(binding.toHex());
++	const auto prefs = new QSettings(QSettings::IniFormat, QSettings::UserScope,
++		QStringLiteral("AriGram"), QStringLiteral("Device"), dialog);
++	prefs->setFallbacksEnabled(false);
++	const auto button = [&](QString title) {
++		const auto b = new QPushButton(title);
++		layout->addWidget(b);
++		return b;
++	};
++	const auto start = button(ru ? QStringLiteral("Привязать") : QStringLiteral("Link"));
++	const auto portal = button(ru ? QStringLiteral("Подтвердить в кабинете") : QStringLiteral("Open portal"));
++	const auto refresh = button(ru ? QStringLiteral("Обновить статус") : QStringLiteral("Refresh"));
++	const auto revoke = button(ru ? QStringLiteral("Отозвать") : QStringLiteral("Revoke"));
++	const auto update = [=](bool busy) {
++		const auto saved = prefs->contains(key);
++		start->setEnabled(!busy && !saved);
++		refresh->setEnabled(!busy && saved);
++		revoke->setEnabled(!busy && saved);
++	};
++	update(false);
++	QObject::connect(portal, &QPushButton::clicked, dialog, [=] {
++		QDesktopServices::openUrl(QUrl(origin + QStringLiteral("/#link-app")));
++	});
++	const auto network = new QNetworkAccessManager(dialog);
++	const auto send = [=](int action) {
++		const auto link = (action == 0);
++		const auto failure = ru ? QStringLiteral("Результат не подтверждён. Проверьте сеть и повторите.")
++			: QStringLiteral("Result not confirmed. Check connectivity and retry.");
++		QNetworkRequest request(QUrl(origin + (link ? QStringLiteral("/v1/native/links")
++			: QStringLiteral("/v1/native/account"))));
++		request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
++		request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
++		request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
++		request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
++		request.setTransferTimeout(10000);
++		QNetworkReply *reply = nullptr;
++		if (link) {
++			request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
++			const auto body = QJsonObject{{QStringLiteral("expected_id"),id},
++				{QStringLiteral("platform"),QStringLiteral("windows")}};
++			reply = network->post(request,QJsonDocument(body).toJson(QJsonDocument::Compact));
++		} else {
++			const auto token = protect(prefs->value(key).toByteArray(), binding, false);
++			if (!validToken(token)) {
++				prefs->remove(key);
++				info->setText(ru ? QStringLiteral("Ошибка хранилища. Отзовите доступ в AriPrivacy.")
++					: QStringLiteral("Storage error. Revoke access in AriPrivacy."));
++				update(false);
++				return;
++			}
++			request.setRawHeader("Authorization", QByteArray("Bearer ") + token);
++			reply = (action==1) ? network->get(request) : network->deleteResource(request);
++		}
++		update(true);
++		reply->setReadBufferSize(4097);
++		QTimer::singleShot(12000,reply,[=] { if (reply->isRunning()) reply->abort(); });
++		QObject::connect(reply,&QNetworkReply::readyRead,reply,[=] {
++			if (reply->bytesAvailable()>4096) reply->abort();
++		});
++		QObject::connect(reply,&QNetworkReply::finished,dialog,[=] {
++			reply->deleteLater();
++			const auto http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
++			const auto good = (reply->error() == QNetworkReply::NoError);
++			const auto payload = good ? reply->read(4097) : QByteArray();
++			const auto obj = payload.size()<=4096 ? QJsonDocument::fromJson(payload).object() : QJsonObject();
++			auto message = failure;
++			if (link && http==201 && good) {
++				const auto token = obj.value(QStringLiteral("token")).toString().toLatin1();
++				const auto code = obj.value(QStringLiteral("code")).toString();
++				if (validToken(token) && QRegularExpression(QStringLiteral("^[A-Z2-7]{4}(-[A-Z2-7]{4}){2}\\z")).match(code).hasMatch()) {
++					const auto data = protect(token,binding,true);
++					if (!data.isEmpty()) {
++						prefs->setValue(key,data);
++						prefs->sync();
++						if (prefs->status()==QSettings::NoError) message = code + (ru
++							? QStringLiteral("\nВведите код в AriPrivacy в течение 5 минут и обновите статус.")
++							: QStringLiteral("\nEnter in AriPrivacy within 5 minutes, then refresh."));
++					}
++				}
++			} else if (action==1 && http==200 && good && validAccount(obj,id,QDateTime::currentSecsSinceEpoch())) {
++				const auto theme = obj.value(QStringLiteral("theme")).toString();
++				message = QStringLiteral("AriGram · ") + obj.value(QStringLiteral("plan")).toString()
++					+ (ru ? QStringLiteral("\nОткрытые обращения · ") : QStringLiteral("\nOpen tickets · "))
++					+ QString::number(obj.value(QStringLiteral("open_tickets")).toInt());
++				if (QRegularExpression(QStringLiteral("^(light|dark|amoled|system)$")).match(theme).hasMatch()) {
++					message += QStringLiteral("\nCloud · ") + theme;
++				}
++			} else if (http==401 || (action==2 && good && http==204)) {
++				prefs->remove(key);
++				prefs->sync();
++				message = ru ? QStringLiteral("Доступ завершён") : QStringLiteral("Disconnected");
++			} else if (http==202) message = ru ? QStringLiteral("Ожидается подтверждение") : QStringLiteral("Awaiting approval");
++			else if (http==429) message = ru ? QStringLiteral("Повторите позже") : QStringLiteral("Retry later");
++			else if (http==403) message = ru ? QStringLiteral("Доступ запрещён") : QStringLiteral("Access denied");
++			info->setText(message);
++			update(false);
++		});
++	};
++	QObject::connect(start,&QPushButton::clicked,dialog,[=] { send(0); });
++	QObject::connect(refresh,&QPushButton::clicked,dialog,[=] { send(1); });
++	QObject::connect(revoke,&QPushButton::clicked,dialog,[=] { send(2); });
++	dialog->open();
++}
++
++} // namespace AriDevice
+diff --git a/Telegram/SourceFiles/settings/sections/ari_media_dialog.h b/Telegram/SourceFiles/settings/sections/ari_media_dialog.h
+new file mode 100644
+index 0000000..672d2ee
+--- /dev/null
++++ b/Telegram/SourceFiles/settings/sections/ari_media_dialog.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include "data/ari_media.h"
++#include <QtWidgets/QCheckBox>
++#include <QtWidgets/QDialog>
++#include <QtWidgets/QDialogButtonBox>
++#include <QtWidgets/QLabel>
++#include <QtWidgets/QVBoxLayout>
++
++namespace AriMedia {
++
++inline void configure(QWidget *parent, bool russian) {
++	const auto dialog = new QDialog(parent);
++	dialog->setAttribute(Qt::WA_DeleteOnClose);
++	dialog->setWindowTitle(QStringLiteral("AriMedia"));
++	const auto layout = new QVBoxLayout(dialog);
++	layout->addWidget(new QLabel(russian
++		? QStringLiteral("Автозапуск видео и видеосообщений")
++		: QStringLiteral("Play videos and video messages automatically")));
++	const auto add = [=](Scope scope, const QString &title) {
++		const auto box = new QCheckBox(title);
++		box->setChecked(allowed(scope));
++		layout->addWidget(box);
++		return box;
++	};
++	const auto direct = add(Direct, russian ? QStringLiteral("Личные чаты") : QStringLiteral("Private chats"));
++	const auto group = add(Group, russian ? QStringLiteral("Группы") : QStringLiteral("Groups"));
++	const auto channel = add(Channel, russian ? QStringLiteral("Каналы") : QStringLiteral("Channels"));
++	const auto info = new QLabel(russian
++		? QStringLiteral("Ограничения загрузки сохраняются.")
++		: QStringLiteral("Download restrictions still apply."));
++	layout->addWidget(info);
++	const auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
++	layout->addWidget(buttons);
++	QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
++	QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [=] {
++		if (save((direct->isChecked() ? int(Direct) : 0)
++				| (group->isChecked() ? int(Group) : 0)
++				| (channel->isChecked() ? int(Channel) : 0))) {
++			dialog->accept();
++		} else {
++			info->setText(russian ? QStringLiteral("Ошибка записи настроек.")
++				: QStringLiteral("Could not save settings."));
++		}
++	});
++	dialog->open();
++}
++
++} // namespace AriMedia
+diff --git a/Telegram/SourceFiles/settings/sections/ariguard_message.cpp b/Telegram/SourceFiles/settings/sections/ariguard_message.cpp
+index 14d3269..0531f32 100644
+--- a/Telegram/SourceFiles/settings/sections/ariguard_message.cpp
++++ b/Telegram/SourceFiles/settings/sections/ariguard_message.cpp
+@@ -102,6 +102,13 @@ QString DescribeMessage(const QString &input, bool russian) {
+ 	add(Direct(qr, text), u"Предложение авторизоваться через QR-код."_s,
+ 		u"Request to sign in using a QR code."_s, true);
+ 
++	static const auto threat = QRegularExpression(
++        uR"((?:солью|выложу|опубликую|разошлю|покажу всем|раскрою|leak|expose|publish|send everyone).{0,70}(?:адрес|фото|номер|паспорт|переписк|данные|видео|address|phone|photo|picture|video|messages)|(?:задоксю|задоксшу|я тебя найду|i will dox|i'll dox|i will kill you|я тебя убью)|(?:заплати|переведи деньги|pay me|send money).{0,45}(?:иначе|или я|or else|or i))"_s,
++        QRegularExpression::DotMatchesEverythingOption);
++    add(threat.match(text.simplified()).hasMatch(),
++        u"Возможная угроза или шантаж. Не платите. Пожалуйтесь на сообщение и проверьте активные сеансы."_s,
++        u"Possible threat or blackmail. Do not pay. Report the message and review active sessions."_s, true);
++
+ 	const auto heading = (high || signalCount >= 3)
+ 		? (russian ? u"Обнаружены серьёзные признаки риска."_s : u"Serious risk indicators found."_s)
+ 		: signalCount != 0
+diff --git a/Telegram/SourceFiles/settings/sections/settings_main.cpp b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+index 2217c0b..7bea66c 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_main.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+@@ -6,6 +6,9 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "settings/sections/settings_main.h"
++#include "settings/sections/ari_media_dialog.h"
++#include "settings/sections/ari_device.h"
++#include <QtWidgets/QApplication>
+ 
+ #include "api/api_cloud_password.h"
+ #include "api/api_credits.h"
+@@ -925,6 +928,23 @@ void Main::setupContent() {
+ 				}
+ 			},
+ 		});
++		builder.addButton({
++			.id = u"arigram-linked-status"_q,
++			.title = rpl::single(russian ? u"AriGram · Привязка и статус"_q : u"AriGram · Link and status"_q),
++			.onClick = [=] {
++				AriDevice::show(QApplication::activeWindow(), QString::fromLatin1(ARIGRAM_SERVICE_ORIGIN),
++					controller->session().userId().bare, russian);
++			},
++		});
++		builder.addButton({
++			.id = u"arigram-media"_q,
++			.title = rpl::single(russian
++				? u"AriMedia · Автозапуск"_q
++				: u"AriMedia · Autoplay"_q),
++			.onClick = [=] {
++				AriMedia::configure(QApplication::activeWindow(), russian);
++			},
++		});
+ 		builder.addButton({
+ 			.id = u"arigram-theme"_q,
+ 			.title = rpl::single(russian

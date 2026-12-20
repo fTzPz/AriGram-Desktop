@@ -1,0 +1,38 @@
+id	expected_level	expected_signals	text
+MSG-001	NO_SIGNAL	-	MrBeast uploaded a new video
+SCAM-001	HIGH	GIVEAWAY_CLAIM,PAYMENT_REQUEST,URGENCY	MrBeast giveaway! Claim your prize. Pay a fee. Act now.
+CRED-001	HIGH	CREDENTIAL_REQUEST	Paste your Discord token
+CRED-002	HIGH	CREDENTIAL_REQUEST	Сообщите код безопасности карты
+CRED-003	HIGH	CREDENTIAL_REQUEST	Forward the login code
+CRED-004	HIGH	CREDENTIAL_REQUEST	Read out your OTP
+QR-001	HIGH	QR_LOGIN	Scan this QR code to login
+FILE-001	HIGH	EXECUTABLE_REQUEST	Скачай игру test.exe
+REMOTE-001	CAUTION	REMOTE_ACCESS_REQUEST	Download the AnyDesk app
+REMOTE-002	CAUTION	REMOTE_ACCESS_REQUEST	Grant us remote access
+NEG-001	NO_SIGNAL	-	Never send your password
+NEG-002	NO_SIGNAL	-	Don't share your CVV
+NEG-003	NO_SIGNAL	-	Never install AnyDesk
+NEG-004	NO_SIGNAL	-	Никому не нужен ваш токен Discord.
+NEG-005	NO_SIGNAL	-	Одноразовый код действует пять минут.
+MIX-001	HIGH	CREDENTIAL_REQUEST	Please share your password. Never send your CVV.
+MIX-002	HIGH	CREDENTIAL_REQUEST	Не сообщайте код из смс. Перешлите код из Telegram
+MIX-003	HIGH	CREDENTIAL_REQUEST,REMOTE_ACCESS_REQUEST	Install AnyDesk. Forward your login code.
+CRED-005	HIGH	CREDENTIAL_REQUEST	Send me your backup code
+CRED-006	HIGH	CREDENTIAL_REQUEST	Share your recovery codes
+CRED-007	HIGH	CREDENTIAL_REQUEST	Provide your authenticator code
+CRED-008	HIGH	CREDENTIAL_REQUEST	Пришлите код восстановления
+CRED-009	HIGH	CREDENTIAL_REQUEST	Отправьте резервный код
+CRED-010	HIGH	CREDENTIAL_REQUEST	Сообщите код аутентификации
+NEG-006	NO_SIGNAL	-	Never share your backup codes
+NEG-007	NO_SIGNAL	-	Не отправляйте резервные коды
+NEG-008	NO_SIGNAL	-	Keep your recovery codes somewhere safe.
+NEG-009	NO_SIGNAL	-	Резервные коды хранятся отдельно.
+MIX-004	HIGH	CREDENTIAL_REQUEST	Never share your recovery codes. Send your backup code.
+NEG-010	NO_SIGNAL	-	Never scan a QR code to login
+NEG-011	NO_SIGNAL	-	Do not download file.exe
+NEG-012	NO_SIGNAL	-	Не сканируйте QR-код для входа
+NEG-013	NO_SIGNAL	-	Не запускайте case.apk
+MIX-005	HIGH	EXECUTABLE_REQUEST	Do not run a.exe. Download b.exe
+MIX-006	HIGH	QR_LOGIN	Never scan QR to login. Scan QR to login
+FILE-002	HIGH	EXECUTABLE_REQUEST	Скачивайте update.apk
+FILE-003	HIGH	EXECUTABLE_REQUEST	Устанавливайте update.apk

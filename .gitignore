@@ -1,0 +1,17 @@
+/upstream/
+/artifacts/
+*.apk
+*.exe
+*.keystore
+.env
+build/
+__pycache__/
+*.pyc
+*.jks
+*.pfx
+*.pem
+*.log
+.env.*
+local.properties
+*.session
+*.sqlite*
