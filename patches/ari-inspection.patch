@@ -1,0 +1,52 @@
+--- a/Telegram/SourceFiles/settings/sections/ariguard_message.cpp
++++ b/Telegram/SourceFiles/settings/sections/ariguard_message.cpp
+@@ -29,6 +29,19 @@
+ 	return false;
+ }
+ 
++bool Direct(const QRegularExpression &pattern, const QString &text) {
++    static const auto prohibition = QRegularExpression(
++        uR"((?<![\p{L}\p{N}_])(?:never|do\s+not|don['’]t|никогда\s+не|не)\s+$)"_s,
++        QRegularExpression::UseUnicodePropertiesOption);
++    int offset = 0;
++    while (true) {
++        const auto match = pattern.match(text, offset);
++        if (!match.hasMatch()) return false;
++        if (!prohibition.match(text.left(match.capturedStart()).right(48)).hasMatch()) return true;
++        offset = match.capturedStart() + 1;
++    }
++}
++
+ } // namespace
+ 
+ QString DescribeMessage(const QString &input, bool russian) {
+@@ -52,7 +65,7 @@
+ 		+ uR"((?:password|пароль|seed phrase|сид[- ]фраз\p{L}*|recovery phrase|(?:backup|recovery|authenticator|authentication)\s+codes?|резервн\p{L}*\s+код\p{L}*|код\p{L}*\s+(?:восстановления|аутентификации)|код\s+(?:из\s+(?:смс|sms|telegram|телеграм\p{L}*|уведомления)|подтверждения|входа|авторизации|для\s+входа)|одноразов\p{L}*\s+код|(?:(?:telegram|account)\s+)?(?:login|verification|2fa|sms|one[- ]time)\s+code|otp|session token|discord\s+token|токен\s+(?:сессии|discord))"
+ 		uR"(|cvv2?|cvc2?|card(?:['’]s)?\s+security\s+code|код\s+безопасности\s+карты))"_s);
+ 	static const auto remoteAccess = Request(
+-		uR"((?:download|install|open|start|run|launch|скача\p{L}*|установ\p{L}*|открой\p{L}*|запусти\p{L}*)\s+)"
++		uR"((?:download|install|open|start|run|launch|скача\p{L}*|скачива\p{L}*|установ\p{L}*|открой\p{L}*|запусти\p{L}*)\s+)"
+ 		uR"((?:(?:the|app|application|приложение|программу)\s+){0,3})"
+ 		uR"((?:anydesk|teamviewer|rustdesk|анидеск|тимвьювер|растдеск))"
+ 		uR"(|(?:grant|give|allow|provide|предостав\p{L}*|разреш\p{L}*|открой\p{L}*)\s+)"_s
+@@ -61,7 +74,7 @@
+ 	static const auto claim = Word(uR"(claim|redeem|забер\p{L}*|получ\p{L}*|активиру\p{L}*|подтверд\p{L}*)"_s);
+ 	static const auto payment = Word(uR"(pay\s+(?:a\s+)?(?:fee|tax|deposit)|upfront\s+(?:fee|payment)|оплат\p{L}*\s+(?:комисси\p{L}*|налог\p{L}*|депозит\p{L}*)|предоплат\p{L}*)"_s);
+ 	static const auto urgency = Word(uR"(act\s+now|limited\s+time|last\s+chance|срочно|немедленно|последний\s+шанс|только\s+сегодня)"_s);
+-	static const auto executable = Word(uR"((?:download|install|run|скача\p{L}*|установ\p{L}*|запусти\p{L}*)(?![\p{L}\p{N}_])(?s:.{0,80})\.(?:exe|apk|msi|scr|bat|ps1))"_s);
++	static const auto executable = Word(uR"((?:download|install|run|скача\p{L}*|скачива\p{L}*|установ\p{L}*|устанавлива\p{L}*|запуска\p{L}*|запусти\p{L}*)(?![\p{L}\p{N}_])(?s:.{0,80})\.(?:exe|apk|msi|scr|bat|ps1))"_s);
+ 	static const auto qr = Word(uR"((?:scan|сканиру\p{L}*|отсканиру\p{L}*)(?s:.{0,35})(?<![\p{L}\p{N}_])qr(?![\p{L}\p{N}_])(?s:.{0,45})(?:login|sign\s+in|вход\p{L}*|авторизац\p{L}*))"_s);
+ 
+ 	QString details;
+@@ -84,9 +97,9 @@
+ 		u"Request to pay an upfront fee."_s);
+ 	add(urgency.match(text).hasMatch(), u"Попытка поторопить получателя."_s,
+ 		u"Pressure to act urgently."_s);
+-	add(executable.match(text).hasMatch(), u"Предложение скачать или запустить исполняемый файл."_s,
++	add(Direct(executable, text), u"Предложение скачать или запустить исполняемый файл."_s,
+ 		u"Request to download or run an executable."_s, true);
+-	add(qr.match(text).hasMatch(), u"Предложение авторизоваться через QR-код."_s,
++	add(Direct(qr, text), u"Предложение авторизоваться через QR-код."_s,
+ 		u"Request to sign in using a QR code."_s, true);
+ 
+ 	const auto heading = (high || signalCount >= 3)
